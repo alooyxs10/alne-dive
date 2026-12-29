@@ -17,6 +17,7 @@ struct YourAIPage: View {
                 Pick(title: "OpenRouter", note: "Models you choose, experimental", chosen: brain == .mix) { use(.mix) }.accessibilityIdentifier("ai.mix")
                 Pick(title: "ALNE inbox", note: "أوامر من محادثة Muse — بدون صوت", chosen: brain == .inbox) { use(.inbox) }.accessibilityIdentifier("ai.inbox")
             }
+            if brain == .inbox { InboxSections() }
             if brain == .mix { MixSections(setup: $setup) }
             if brain == .phone { MindSections() }
         }
@@ -210,5 +211,24 @@ private struct Pick: View {
             .padding(.horizontal, 18).padding(.vertical, 13).contentShape(Rectangle())
         }
         .buttonStyle(RowButton()).accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+
+private struct InboxSections: View {
+    @State private var token = UserDefaults.standard.string(forKey: "alne.inbox.token") ?? ""
+    var body: some View {
+        FlightSection(title: "لقطة الشاشة", footer: "التوكن يُحفظ على هذا الآيفون فقط، ولقطات الشاشة تُرفع لمستودع خاص فقط: alooyxs10/alne-dive-results — لا تستخدم مستودعاً عاماً أبداً.") {
+            SecureField("GitHub token (private repo only)", text: $token)
+                .font(.body.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(18)
+                .accessibilityIdentifier("ai.inbox.token")
+        }
+        .onChange(of: token) { _, next in
+            UserDefaults.standard.set(next.trimmingCharacters(in: .whitespacesAndNewlines),
+                                      forKey: "alne.inbox.token")
+        }
     }
 }

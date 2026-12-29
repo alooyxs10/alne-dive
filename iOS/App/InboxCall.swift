@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// ALNE Dive inbox brain (phase 1).
 ///
@@ -62,6 +64,8 @@ import Foundation
     var onHangup: (() -> Void)?
     var onTrouble: ((String) -> Void)?
 
+    private weak var capture: PhoneCapture?
+    private var notedNoToken = false
     private var active = false
     private var closed = false
     private var etag: String?
@@ -88,9 +92,14 @@ import Foundation
     }()
 
     func connect(account: GlideAccount, capture: PhoneCapture, earlier: String?) async throws {
+        self.capture = capture
         active = true
         status("ALNE inbox: بانتظار أمر من المحادثة…")
         try await onConnected?()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            await self?.uploadScreen(commandID: "session-start", done: 0, total: 0)
+        }
         while !closed, !Task.isCancelled {
             await poll()
             try? await Task.sleep(for: .seconds(4))
@@ -274,6 +283,82 @@ import Foundation
             onStep?(.failed)
             status("ALNE inbox: توقف الأمر \(command.id) بعد \(done) من \(command.gestures.count) فعل")
         }
+        try? await Task.sleep(for: .seconds(1.5))
+        await uploadScreen(commandID: command.id, done: done, total: command.gestures.count)
+    }
+
+    // MARK: - Screenshot return (private repo only)
+
+    private static let resultsRepo = "alooyxs10/alne-dive-results"
+    static let tokenKey = "alne.inbox.token"
+
+    private func uploadScreen(commandID: String, done: Int, total: Int) async {
+        guard active, !closed else { return }
+        let token = (UserDefaults.standard.string(forKey: Self.tokenKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            if !notedNoToken {
+                notedNoToken = true
+                status("ALNE inbox: لا يوجد توكن لقطة الشاشة — أضفه من الإعدادات")
+            }
+            return
+        }
+        guard let frame = capture?.latestFrame, let jpeg = Self.jpeg(frame) else { return }
+        let result: [String: Any] = ["command_id": commandID, "done": done, "total": total,
+                                     "at": Date().timeIntervalSince1970]
+        let resultData = (try? JSONSerialization.data(withJSONObject: result)) ?? Data()
+        let okScreen = await put(path: "screen.jpg", data: jpeg, token: token)
+        _ = await put(path: "result.json", data: resultData, token: token)
+        if okScreen { status("ALNE inbox: أُرسلت لقطة الشاشة") }
+    }
+
+    private func put(path: String, data: Data, token: String) async -> Bool {
+        let url = URL(string: "https://api.github.com/repos/\(Self.resultsRepo)/contents/\(path)")!
+        var sha: String?
+        var get = URLRequest(url: url)
+        get.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        get.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        get.setValue("ALNE-Dive", forHTTPHeaderField: "User-Agent")
+        if let (body, response) = try? await http.data(for: get),
+           (response as? HTTPURLResponse)?.statusCode == 200,
+           let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            sha = object["sha"] as? String
+        }
+        var payload: [String: Any] = ["message": "ALNE Dive screen \(path)",
+                                      "content": data.base64EncodedString()]
+        if let sha { payload["sha"] = sha }
+        var put = URLRequest(url: url)
+        put.httpMethod = "PUT"
+        put.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        put.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        put.setValue("ALNE-Dive", forHTTPHeaderField: "User-Agent")
+        put.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let (_, response) = try? await http.data(for: put),
+              let code = (response as? HTTPURLResponse)?.statusCode else { return false }
+        return code == 200 || code == 201
+    }
+
+    private static func jpeg(_ image: CGImage) -> Data? {
+        var source = image
+        if image.width > 800 {
+            let scale = 800.0 / Double(image.width)
+            let width = 800, height = max(1, Int(Double(image.height) * scale))
+            if let context = CGContext(data: nil, width: width, height: height,
+                                       bitsPerComponent: 8, bytesPerRow: 0,
+                                       space: CGColorSpaceCreateDeviceRGB(),
+                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+                context.interpolationQuality = .medium
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                if let scaled = context.makeImage() { source = scaled }
+            }
+        }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(dest, source,
+            [kCGImageDestinationLossyCompressionQuality: 0.6] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     /// The existing OwnerAsk flow: only the owner answers, on this phone,
