@@ -971,7 +971,7 @@ import AVFAudio
         // Dialled again while Mobile Dive was open, so it couldn't listen yet.
         if brain != .inbox,session?.voice.deliveredFrames==0 {session?.arm()}
         if app.applicationState == .active {inFront=now}
-        if now-max(lineUp,inFront)>8 && (frames==0 || (brain != .inbox && session?.voice.deliveredFrames==0)) {
+        if brain != .inbox,now-max(lineUp,inFront)>8 && (frames==0 || session?.voice.deliveredFrames==0) {
             finish(.noMedia,code:"no-media");return
         }
         if now-lastAudit>3 {audit("live");lastAudit=now}
