@@ -847,7 +847,7 @@ import AVFAudio
         mediaReady(id) && !recovery.paused
     }
     private func mediaReady(_ id:UUID)->Bool {
-        guard ticket==id,phase == .live,app.applicationState == .background,app.isProtectedDataAvailable,
+        guard ticket==id,phase == .live,brain == .inbox || app.applicationState == .background,app.isProtectedDataAvailable,
               let capture,capture.latestFrame != nil,audioFresh(2) else {return false}
         return true
     }
