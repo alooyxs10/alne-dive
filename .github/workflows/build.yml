@@ -8,6 +8,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-26
@@ -63,6 +66,32 @@ jobs:
             -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee build.log
+
+      - name: Package unsigned IPA for SideStore
+        run: |
+          set -euo pipefail
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -path '*Release-iphoneos/*.app' -maxdepth 6 | head -1)
+          echo "App: $APP"
+          test -n "$APP"
+          rm -rf Payload ALNE-Dive-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry ALNE-Dive-unsigned.ipa Payload
+          ls -lh ALNE-Dive-unsigned.ipa
+
+      - name: Publish IPA to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view ipa-latest >/dev/null 2>&1 || gh release create ipa-latest --title 'ALNE Dive unsigned IPA' --notes 'Unsigned IPA for SideStore re-signing. VPN entitlement may not survive re-signing.'
+          gh release upload ipa-latest ALNE-Dive-unsigned.ipa --clobber
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alne-dive-unsigned-ipa
+          path: ALNE-Dive-unsigned.ipa
 
       - name: Upload logs
         if: always()
