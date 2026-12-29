@@ -249,11 +249,19 @@ import Foundation
         var done = 0
         for gesture in command.gestures {
             guard active, !closed, let perform else { break }
-            do {
-                if try await perform(gesture) { done += 1 } else { break }
-            } catch {
-                break
+            // A command can arrive while the session is still connecting;
+            // keep trying until the phone is ready or the window closes.
+            let deadline = now + 40
+            var performed = false
+            while active, !closed, now < deadline {
+                do {
+                    if try await perform(gesture) { performed = true; break }
+                } catch {
+                    break
+                }
+                try? await Task.sleep(for: .seconds(1))
             }
+            if performed { done += 1 } else { break }
             workedAt = now
             try? await Task.sleep(for: .milliseconds(350))
         }
