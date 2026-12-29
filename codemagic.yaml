@@ -22,6 +22,8 @@ workflows:
         script: |
           export PATH="$HOME/.cargo/bin:$PATH"
           FLIGHT_FETCH_LOCKED=1 bash Tools/prepare.sh
+      - name: Download Metal Toolchain
+        script: xcodebuild -downloadComponent MetalToolchain || true
       - name: Build unsigned
         script: |
           set -e
