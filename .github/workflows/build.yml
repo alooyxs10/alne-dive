@@ -1,0 +1,154 @@
+name: ALNE Dive build
+
+# Phase 1 CI for the ALNE Dive fork of PallavAg/mobile-dive (Apache-2.0).
+# Unsigned compile proof always runs. Signing + TestFlight steps run only
+# when the secrets documented in SIGNING.md exist; otherwise they skip.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      HAS_SIGNING: ${{ secrets.APPLE_TEAM_ID != '' && secrets.DISTRIBUTION_CERTIFICATE_P12_BASE64 != '' && secrets.APP_STORE_CONNECT_API_KEY_P8_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 27.3
+        run: |
+          set -euo pipefail
+          echo "Available Xcodes:"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          XCODE=/Applications/Xcode_27.3.app
+          if [ ! -d "$XCODE" ]; then
+            echo "::error::Xcode 27.3 not found on this runner. Available versions are listed above; ALNE Dive needs Xcode 27.3 with the iOS 27 SDK (see Docs/Development.md). Use a runner image that provides it."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install Rust 1.95.0 (aarch64-apple-ios)
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0
+          rustup target add --toolchain 1.95.0 aarch64-apple-ios
+          rustup default 1.95.0
+          rustc --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ hashFiles('iOS/Vendor/RoamRun/**/Cargo.lock') }}
+          restore-keys: cargo-
+
+      - name: Prepare (WebRTC, Rust device library, Xcode project)
+        run: FLIGHT_FETCH_LOCKED=1 bash Tools/prepare.sh 2>&1 | tee prepare.log
+
+      - name: Build unsigned (compile proof)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project build/TestFlight/src/MobileDive.xcodeproj \
+            -scheme MobileDive \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            prepare.log
+            build.log
+          if-no-files-found: ignore
+
+      # ---- Signing + TestFlight: only when علي has added the secrets ----
+      - name: Import distribution certificate and profiles
+        if: env.HAS_SIGNING == 'true'
+        env:
+          CERT_P12: ${{ secrets.DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          PROFILE_APP: ${{ secrets.PROVISIONING_PROFILE_APP_BASE64 }}
+          PROFILE_ROUTE: ${{ secrets.PROVISIONING_PROFILE_ROUTE_BASE64 }}
+          PROFILE_CONTROLS: ${{ secrets.PROVISIONING_PROFILE_CONTROLS_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/alne-signing.keychain-db"
+          security create-keychain -p actions "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p actions "$KEYCHAIN"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN" login.keychain-db
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$PROFILE_APP" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/alne-dive-app.mobileprovision
+          echo "$PROFILE_ROUTE" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/alne-dive-route.mobileprovision
+          echo "$PROFILE_CONTROLS" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/alne-dive-controls.mobileprovision
+
+      - name: Archive and export (signed)
+        if: env.HAS_SIGNING == 'true'
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project build/TestFlight/src/MobileDive.xcodeproj \
+            -scheme MobileDive \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/ALNEDive.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            2>&1 | tee archive.log
+          python3 Tests/Flight/archive.py "$RUNNER_TEMP/ALNEDive.xcarchive"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>stripSwiftSymbols</key><true/>
+            <key>uploadSymbols</key><true/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/ALNEDive.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            2>&1 | tee export.log
+
+      - name: Upload to TestFlight
+        if: env.HAS_SIGNING == 'true'
+        env:
+          API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "$API_KEY_P8" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${API_KEY_ID}.p8
+          IPA=$(ls "$RUNNER_TEMP"/export/*.ipa | head -1)
+          xcrun altool --upload-app -f "$IPA" -t ios \
+            --apiKey "$API_KEY_ID" --apiIssuer "$API_ISSUER_ID"
+
+      - name: Upload signed artifacts
+        if: env.HAS_SIGNING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-build
+          path: |
+            archive.log
+            export.log
+          if-no-files-found: ignore
