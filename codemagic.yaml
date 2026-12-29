@@ -8,6 +8,10 @@ workflows:
       - name: Install Rust 1.95.0 (aarch64-apple-ios)
         script: |
           set -e
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
           rustup toolchain install 1.95.0
           rustup target add --toolchain 1.95.0 aarch64-apple-ios
           rustup default 1.95.0
@@ -15,7 +19,9 @@ workflows:
       - name: Install XcodeGen
         script: brew install xcodegen
       - name: Prepare (WebRTC, Rust device library, Xcode project)
-        script: FLIGHT_FETCH_LOCKED=1 bash Tools/prepare.sh
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          FLIGHT_FETCH_LOCKED=1 bash Tools/prepare.sh
       - name: Build unsigned
         script: |
           set -e
