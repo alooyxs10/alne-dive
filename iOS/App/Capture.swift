@@ -63,7 +63,11 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private let renderer = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     private let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    init(pose: ScreenPose?, pcm: @escaping (Data) -> Void, fail: @escaping (String?, String?) -> Void) {
+    /// ALNE inbox sessions share the screen only; first tracks then means
+    /// the first frame alone, with no microphone proof.
+    private let needsMicrophone: Bool
+    init(pose: ScreenPose?, needsMicrophone: Bool = true, pcm: @escaping (Data) -> Void, fail: @escaping (String?, String?) -> Void) {
+        self.needsMicrophone = needsMicrophone
         shown = pose
         sink = pcm
         self.fail = fail
@@ -101,13 +105,13 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         let started = lock.withLock {
             guard sink != nil else { return false }
             firstTracks = signal
-            if current != nil && audioAt > 0 { signal.yield(()) }
+            if current != nil && (audioAt > 0 || !needsMicrophone) { signal.yield(()) }
             return true
         }
         guard started else { return false }
         for await _ in events {
             try Task.checkCancellation()
-            if lock.withLock({ current != nil && audioAt > 0 }) { return true }
+            if lock.withLock({ current != nil && (audioAt > 0 || !needsMicrophone) }) { return true }
         }
         try Task.checkCancellation()
         // On stream failure, let the callback end capture with its diagnostic.
@@ -279,7 +283,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             guard sink != nil else { return nil }
             current = output
             videoAt = when
-            if audioAt > 0 { firstTracks?.yield(()) }
+            if audioAt > 0 || !needsMicrophone { firstTracks?.yield(()) }
             return changed
         }
         change?()
@@ -321,7 +325,11 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 
     /// Set for a phone with two screens. Others stay as they are.
     private(set) var pose: ScreenPose?
-    init(pose: ScreenPose? = nil, pcm: @escaping (Data) -> Void) {
+    /// False for ALNE inbox: screen sharing stays mandatory, the microphone
+    /// is neither requested nor attached.
+    let needsMicrophone: Bool
+    init(pose: ScreenPose? = nil, needsMicrophone: Bool = true, pcm: @escaping (Data) -> Void) {
+        self.needsMicrophone = needsMicrophone
         self.pose = pose
         self.pcm = pcm
         super.init()
@@ -367,7 +375,9 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         let fromControl = onApproval != nil
         Task { @MainActor [weak self] in
             let granted: Bool
-            if fromControl {
+            if !needsMicrophone {
+                granted = true
+            } else if fromControl {
                 // Never prompt for first-use microphone access from the background.
                 granted = AVAudioApplication.shared.recordPermission == .granted
             } else {
@@ -390,7 +400,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             picker.add(self)
             observing = true
             var settings = SCContentSharingPickerConfiguration()
-            settings.showsMicrophoneControl = true
+            settings.showsMicrophoneControl = needsMicrophone
             picker.defaultConfiguration = settings
             picker.isActive = true
             picker.present(using: .display)
@@ -411,7 +421,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         Task { @MainActor [weak self] in
             guard let self, observing, stage != .ended else { return }
             guard filter.style == .display else { end("Choose Share Entire Screen to control other apps."); return }
-            guard filter.isMicrophoneEnabled else { end("Turn on Microphone in the sharing panel and try again."); return }
+            guard !needsMicrophone || filter.isMicrophoneEnabled else { end("Turn on Microphone in the sharing panel and try again."); return }
             guard stage == .picker else { return }
             guard UIApplication.shared.isProtectedDataAvailable else { end(nil); return }
             if onApproval != nil {
@@ -432,7 +442,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         approved = nil
         let app = UIApplication.shared
         guard !Task.isCancelled, app.applicationState == .background, app.isProtectedDataAvailable,
-              filter.style == .display, filter.isMicrophoneEnabled else { end(nil); return }
+              filter.style == .display, !needsMicrophone || filter.isMicrophoneEnabled else { end(nil); return }
         do { try onApproval() }
         catch {
             end("Allow Live Activities for Mobile Dive to start a call from Control Center.")
@@ -461,11 +471,11 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private func start(_ filter: SCContentFilter) async {
         var step = CaptureStep.category
         do {
-            try configureAudio(&step)
+            if needsMicrophone { try configureAudio(&step) }
             if onApproval != nil {
                 let app = UIApplication.shared
                 guard !Task.isCancelled, stage == .starting, app.applicationState == .background,
-                      app.isProtectedDataAvailable, filter.isMicrophoneEnabled else { end(nil); return }
+                      app.isProtectedDataAvailable, !needsMicrophone || filter.isMicrophoneEnabled else { end(nil); return }
             }
             observeInterruptions()
             let config = SCStreamConfiguration()
@@ -483,7 +493,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                 config.width = max(2, Int((points.width * scale / 2).rounded()) * 2)
                 config.height = max(2, Int((points.height * scale / 2).rounded()) * 2)
             }
-            let output = PhoneMedia(pose: pose, pcm: pcm) { [weak self] message, diagnostic in
+            let output = PhoneMedia(pose: pose, needsMicrophone: needsMicrophone, pcm: pcm) { [weak self] message, diagnostic in
                 Task { @MainActor in
                     guard let self, self.stage != .ended else { return }
                     self.streamError = diagnostic
@@ -493,8 +503,10 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             let stream = SCStream(filter: filter, configuration: config, delegate: output)
             media = output
             capture = stream
-            step = .microphone
-            try stream.addStreamOutput(output, type: .microphone, sampleHandlerQueue: output.audioQueue)
+            if needsMicrophone {
+                step = .microphone
+                try stream.addStreamOutput(output, type: .microphone, sampleHandlerQueue: output.audioQueue)
+            }
             step = .screen
             try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.videoQueue)
             let start = ProcessInfo.processInfo.systemUptime
@@ -520,7 +532,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                         end("Screen sharing paused. Return to the app and try again.")
                         return
                     }
-                    if stage == .live {
+                    if stage == .live && needsMicrophone {
                         switch microphone.step(at: now, lastAudio: lastAudioAt) {
                         case .fine: break
                         case .reclaim: if !systemSpeech { Self.reclaim() }
@@ -528,7 +540,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                             end("Another app kept the microphone, so the call ended. Start again when it’s free.")
                             return
                         }
-                    } else if now - max(start, lastAudioAt) > 6 {
+                    } else if needsMicrophone && now - max(start, lastAudioAt) > 6 {
                         end("No microphone audio. Close other screen viewers and try again.")
                         return
                     }
@@ -541,7 +553,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                 guard try await output.waitForTracks() else { return }
                 try Task.checkCancellation()
                 guard stage == .starting, UIApplication.shared.isProtectedDataAvailable else { end(nil); return }
-                guard latestFrame != nil, lastAudioAt > 0 else { continue }
+                guard latestFrame != nil, lastAudioAt > 0 || !needsMicrophone else { continue }
                 stage = .live
                 onReady?()
                 return
@@ -637,7 +649,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     let size: CGSize = .zero
     let pose: ScreenPose? = nil
     let note: String? = nil
-    init(pose: ScreenPose? = nil, pcm: @escaping (Data) -> Void) { super.init() }
+    init(pose: ScreenPose? = nil, needsMicrophone: Bool = true, pcm: @escaping (Data) -> Void) { super.init() }
     func follow(_ pose: ScreenPose) {}
     func watch(_ change: @escaping @Sendable () -> Void) {}
     func present() { onEnd?("Use a physical iPhone to share the screen and microphone.") }

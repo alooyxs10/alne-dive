@@ -58,7 +58,7 @@ def verify(b,identifier):
         assert ent.get(vpn)==['packet-tunnel-provider']
     if b==root:
         assert i['NSSupportsLiveActivities']
-        assert group==ent['application-identifier']+'.Controls'
+        assert group==ent['application-identifier']+'.controls'
         # New items go to the first group, where the pairing and sign-in already are.
         assert ent['keychain-access-groups']==[ent['application-identifier'],group]
     assert not ent.get('com.apple.security.application-groups')
@@ -74,8 +74,8 @@ def verify(b,identifier):
     role={root:"voice and control" if live else "visible target",route:"local route",widget:"Control Center"}
     return dict(product=b.name,build=i['CFBundleVersion'],version=i['CFBundleShortVersionString'],
         developerProfile=bool(profile['Entitlements'].get('get-task-allow')),signature="valid",role=role[b])
-bundle='io.github.pallavag.skydive.live'
-data=[verify(root,bundle),verify(route,bundle+'.route'),verify(widget,bundle+'.Controls')]
+bundle='com.alne.dive'
+data=[verify(root,bundle),verify(route,bundle+'.route'),verify(widget,bundle+'.controls')]
 assert all(p['build']==data[0]['build'] and p['version']==data[0]['version'] for p in data)
 live=int(data[0]['build'])>=3
 print(json.dumps({'products':data,'testBundleCount':0,'XCTest':False,'mic':live,'screenCapture':live,'mediaUpload':live},indent=2))

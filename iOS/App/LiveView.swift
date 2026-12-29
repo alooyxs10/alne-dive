@@ -431,6 +431,7 @@ struct LiveView: View {
         case .skydive: "OpenAI sees your screen and hears you during a call."
         case .mix: "\(RouterSetup.saved.hands.maker) gets your screen and ElevenLabs your voice during a call."
         case .phone: "Your screen and voice stay on this iPhone."
+        case .inbox: "Commands come from your Muse chat. Your screen is shared; the microphone is not used."
         }
     }
     /// Only while the voice for spoken replies is on its way.

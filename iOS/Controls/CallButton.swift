@@ -27,7 +27,7 @@ struct CallButton: ControlWidget {
             }
             .tint(phase == .stopping ? .orange : phase == .live ? .red : .cyan)
         }
-        .displayName("Mobile Dive")
-        .description("Start or end a Mobile Dive call.")
+        .displayName("ALNE Dive")
+        .description("Start or end an ALNE Dive call.")
     }
 }

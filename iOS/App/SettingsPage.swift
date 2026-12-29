@@ -36,11 +36,11 @@ struct SettingsPage: View {
     var body: some View {
         FlightPage(title: "Settings", large: true, close: close) {
             // Only what still needs the owner. Usually nothing.
-            if !paired || !signedIn || muted || silent {
+            if !paired || !signedIn || (muted && brain != .inbox) || silent {
                 FlightSection(title: "To do") {
                     if !paired { Fix(title: "Pair this iPhone", icon: "iphone", id: "settings.pair") { go(.pair) } }
                     if !signedIn { Fix(title: "\(brain.missing)", icon: brain == .phone ? "iphone" : "person", id: "account") { go(canSignIn ? .signIn : paired ? .guide : .pair) } }
-                    if muted { Fix(title: "Turn on the microphone", icon: "mic", leaves: true, id: "settings.mic", action: AppSettings.open) }
+                    if muted, brain != .inbox { Fix(title: "Turn on the microphone", icon: "mic", leaves: true, id: "settings.mic", action: AppSettings.open) }
                     if silent {
                         Fix(title: "Turn on notifications", note: "So \(brain.name) can ask you things", icon: "bell", leaves: true, id: "notifications",
                             action: AppSettings.notifications)
@@ -74,7 +74,7 @@ struct SettingsPage: View {
                 Outside(title: "@pallavmac on X", icon: "at", link: Maker.x)
                 Outside(title: "Buy me a coffee", icon: "cup.and.saucer", link: Maker.coffee)
             }
-            if signedIn, brain != .phone {
+            if signedIn, brain != .phone, brain != .inbox {
                 FlightSection {
                     Button { leaving = true } label: { FlightRow(title: "Sign out of \(brain.account)", icon: "rectangle.portrait.and.arrow.right") }
                         .buttonStyle(RowButton()).accessibilityIdentifier("flight.logout")

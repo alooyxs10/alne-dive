@@ -9,12 +9,13 @@ struct YourAIPage: View {
 
     var body: some View {
         ChoicePage(title: "Your AI") {
-            FlightSection(footer: brain == .skydive ? "OpenAI hears you and sees your screen." : nil, inset: 18) {
+            FlightSection(footer: brain == .skydive ? "OpenAI hears you and sees your screen." : brain == .inbox ? "Commands are read from a public file. Never put secrets in them." : nil, inset: 18) {
                 Pick(title: "Skydive", note: "With your ChatGPT plan", chosen: brain == .skydive) { use(.skydive) }.accessibilityIdentifier("ai.skydive")
                 if PhoneMind.shared.present {
                     Pick(title: "Local", note: "On this iPhone. Free and private, experimental", chosen: brain == .phone) { use(.phone) }.accessibilityIdentifier("ai.phone")
                 }
                 Pick(title: "OpenRouter", note: "Models you choose, experimental", chosen: brain == .mix) { use(.mix) }.accessibilityIdentifier("ai.mix")
+                Pick(title: "ALNE inbox", note: "أوامر من محادثة Muse — بدون صوت", chosen: brain == .inbox) { use(.inbox) }.accessibilityIdentifier("ai.inbox")
             }
             if brain == .mix { MixSections(setup: $setup) }
             if brain == .phone { MindSections() }

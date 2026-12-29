@@ -92,6 +92,11 @@ import AVFAudio
     private var frames=0, rejected=0, taps=0, switches=0
     private var latencies=[Int]()
     private var now:TimeInterval {ProcessInfo.processInfo.systemUptime}
+    /// ALNE inbox takes no voice input, so its sessions prove a live screen
+    /// only; every other brain must also prove a live microphone.
+    private func audioFresh(_ bound:TimeInterval)->Bool {
+        brain == .inbox || (capture.map { now-$0.lastAudioAt<bound } ?? false)
+    }
     private var app:UIApplication {UIApplication.shared}
     /// Who runs the phone. Changed between calls only.
     @Published private(set) var brain=Brain.chosen
@@ -100,6 +105,7 @@ import AVFAudio
         case .skydive:account.signedIn
         case .mix:RouterVault.saved
         case .phone:PhoneMind.shared.state == .ready
+        case .inbox:true
         }
     }
     /// The AI on this iPhone became ready, or stopped being it.
@@ -112,6 +118,7 @@ import AVFAudio
         switch brain {
         case .skydive:return PhoneSession()
         case .mix:return RouterCall(setup:.saved)
+        case .inbox:return InboxCall()
         case .phone:
             MindLog.began("\(FlightReport.heading(nil)) · \(FlightReport.device) · \(PhoneMind.shared.facts) · \(MindLog.vitals())")
             return RouterCall(here:.shared)
@@ -179,7 +186,7 @@ import AVFAudio
     /// Without notifications there is no other way to show a question.
     private func comeForward() async {
         guard phase == .live,app.applicationState != .active,let driver,let own=Bundle.main.bundleIdentifier else {return}
-        _=await driver.issue(.open("Mobile Dive"),app:own,before:now+3)
+        _=await driver.issue(.open("ALNE Dive"),app:own,before:now+3)
     }
     func dismissError(){fault=nil;status="";checked=false}
     func clear(){guard phase == .idle else {return};dismissError();lastAnswer=nil}
@@ -193,7 +200,7 @@ import AVFAudio
         guard phase == .idle,!signingIn else {return}
         let before=brain
         if let next {use(next)}
-        guard !signedIn,brain != .phone else {return}
+        guard !signedIn,brain != .phone,brain != .inbox else {return}
         signingIn=true;dismissError()
         auth=Task{
             defer {signingIn=false;signedIn=connected;auth=nil}
@@ -215,7 +222,7 @@ import AVFAudio
         return nil
     }
     func signOut(){
-        guard !signingIn,phase == .idle,brain != .phone else {return}
+        guard !signingIn,phase == .idle,brain != .phone,brain != .inbox else {return}
         do {if brain.routed {try RouterVault.clear()} else {try account.logout()};signedIn=false;lastAnswer=nil;dismissError()}
         catch {explain(.account("Unlock your phone and try again."))}
     }
@@ -609,7 +616,7 @@ import AVFAudio
     private func present(_ id:UUID,fromControl:Bool=false){
         let service=dial(), sound=microphone
         sound.use(service.voice)
-        let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.folds ? $0:nil}){data in sound.push(data)}
+        let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.folds ? $0:nil},needsMicrophone:brain != .inbox){data in sound.push(data)}
         session=service;capture=screen;phase = .sharing;status=""
         if fromControl {
             screen.onPicker={ [weak self,weak service] in
@@ -751,7 +758,7 @@ import AVFAudio
         guard ticket==id,session===service else {return}
         // A long call may drop now and then. Only drops in a row count.
         if now-lineUp>60 {rejoins=0}
-        guard phase == .live,rejoins<Self.pauses.count,service.mayRejoin,let capture,capture.latestFrame != nil,now-capture.lastAudioAt<3 else {
+        guard phase == .live,rejoins<Self.pauses.count,service.mayRejoin,let capture,capture.latestFrame != nil,audioFresh(3) else {
             finish(reason,code:code);return
         }
         let pause=Self.pauses[rejoins]
@@ -789,7 +796,7 @@ import AVFAudio
         try check(id)
         guard let driver,let capture,session != nil,phase == .connecting else {throw CancellationError()}
         if app.applicationState != .active {try await waitActive(id,limit:6)}
-        guard capture.latestFrame != nil,now-capture.lastAudioAt<2 else {throw FlightFault.noMedia}
+        guard capture.latestFrame != nil,audioFresh(2) else {throw FlightFault.noMedia}
         audit("opening-home")
         let departed=now
         guard await driver.issueHomeFromFlight(before:now+1.4,stranger:stranger) == .sent else {throw FlightFault.home}
@@ -801,7 +808,7 @@ import AVFAudio
             if app.applicationState == .background,now-departed>0.55,capture.lastFrameAt>departed,
                let front=await driver.current(),front.valid,let top=front.pid,
                top != ProcessInfo.processInfo.processIdentifier,
-               capture.latestFrame != nil,now-capture.lastAudioAt<1.6,app.applicationState == .background {
+               capture.latestFrame != nil,audioFresh(1.6),app.applicationState == .background {
                 try activate(id,top:top,after:departed)
                 return
             }
@@ -813,7 +820,7 @@ import AVFAudio
         guard let session,let capture,phase == .connecting,app.applicationState == .background,
               top>0,top != ProcessInfo.processInfo.processIdentifier else {throw CancellationError()}
         guard tunnel?.connected==true else {throw FlightFault.vpnLost}
-        guard capture.latestFrame != nil,now-capture.lastAudioAt<1.6 else {throw FlightFault.noMedia}
+        guard capture.latestFrame != nil,audioFresh(1.6) else {throw FlightFault.noMedia}
         recovery.restored();recoveryCount=0
         pid=top;outside=top;revision=1;changed=boundary;lastContext=now;started=now;lineUp=now
         askedAt=now;renewedAt=now
@@ -841,7 +848,7 @@ import AVFAudio
     }
     private func mediaReady(_ id:UUID)->Bool {
         guard ticket==id,phase == .live,app.applicationState == .background,app.isProtectedDataAvailable,
-              let capture,capture.latestFrame != nil,now-capture.lastAudioAt<2 else {return false}
+              let capture,capture.latestFrame != nil,audioFresh(2) else {return false}
         return true
     }
     private func adopt(_ front:FlightScene,since start:Double,force:Bool=false) {
@@ -960,11 +967,11 @@ import AVFAudio
         }
         activeSeconds=Int(now-started)
         if forgotten() {finish(nil,code:"quiet");return}
-        if let capture,now-capture.lastAudioAt>MicWatch.limit+2 {finish(.noMedia,code:"audio-stopped");return}
+        if brain != .inbox,let capture,now-capture.lastAudioAt>MicWatch.limit+2 {finish(.noMedia,code:"audio-stopped");return}
         // Dialled again while Mobile Dive was open, so it couldn't listen yet.
-        if session?.voice.deliveredFrames==0 {session?.arm()}
+        if brain != .inbox,session?.voice.deliveredFrames==0 {session?.arm()}
         if app.applicationState == .active {inFront=now}
-        if now-max(lineUp,inFront)>8 && (frames==0 || session?.voice.deliveredFrames==0) {
+        if now-max(lineUp,inFront)>8 && (frames==0 || (brain != .inbox && session?.voice.deliveredFrames==0)) {
             finish(.noMedia,code:"no-media");return
         }
         if now-lastAudit>3 {audit("live");lastAudit=now}
@@ -1231,8 +1238,9 @@ extension FlightLive {
     private func checkControl(_ id:UUID)throws {
         try check(id)
         guard phase == .connecting,app.applicationState == .background else {throw CancellationError()}
-        guard let capture,capture.latestFrame != nil,capture.lastAudioAt>0,
-              now-capture.lastAudioAt<2 else {throw FlightFault.noMedia}
+        guard let capture,capture.latestFrame != nil,
+              brain == .inbox || capture.lastAudioAt>0,
+              audioFresh(2) else {throw FlightFault.noMedia}
     }
 
     /// Only read-only discovery while the approved stream starts.
